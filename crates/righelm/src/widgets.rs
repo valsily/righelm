@@ -44,7 +44,8 @@ pub enum FreqAction {
 }
 
 /// A segment-style frequency readout. Scrolling over a digit tunes that
-/// digit; scrolling elsewhere tunes by `step`; double-click to type.
+/// digit; right-clicking a digit sets it and all digits to its right to zero;
+/// scrolling elsewhere tunes by `step`; double-click to type.
 pub fn freq_display(ui: &mut Ui, hz: u64, size: f32, color: Color32, step: i64, enabled: bool) -> FreqAction {
     let text = format_freq(hz);
     let font = FontId::monospace(size);
@@ -102,7 +103,15 @@ pub fn freq_display(ui: &mut Ui, hz: u64, size: f32, color: Color32, step: i64, 
         ui.data_mut(|d| d.insert_temp(tuned_id, now));
     }
     if now - ui.data(|d| d.get_temp::<f64>(tuned_id).unwrap_or(f64::MIN)) > 3.0 {
-        response.clone().on_hover_text("Scroll over a digit to tune it · scroll elsewhere or drag to tune by step · double-click to type");
+        response.clone().on_hover_text("Scroll over a digit to tune it · right-click a digit to zero it and those to its right · scroll elsewhere or drag to tune by step · double-click to type");
+    }
+    if response.secondary_clicked() {
+        if let Some(place) = hover {
+            let change = -((hz % (place as u64 * 10)) as i64);
+            if change != 0 {
+                return FreqAction::Step(change);
+            }
+        }
     }
     if response.double_clicked() {
         return FreqAction::Edit;
@@ -358,5 +367,50 @@ mod tests {
         assert_eq!(parse_freq("abc"), None);
         assert_eq!(format_freq(7_074_000), " 7.074.000");
         assert_eq!(format_freq(14_074_000), "14.074.000");
+    }
+
+    fn frequency_frame(ctx: &egui::Context, events: Vec<egui::Event>) -> FreqAction {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+            events,
+            ..Default::default()
+        };
+        let mut action = FreqAction::None;
+        let mut full = ctx.run_ui(input, |ui| {
+            action = freq_display(ui, 14_074_567, 20.0, AMBER, 100, true);
+        });
+        full.textures_delta.clear();
+        action
+    }
+
+    #[test]
+    fn right_clicking_a_frequency_digit_zeros_it_and_digits_to_its_right() {
+        let ctx = egui::Context::default();
+        let _ = frequency_frame(&ctx, vec![]);
+        let font = FontId::monospace(20.0);
+        let char_w = ctx.fonts_mut(|f| f.glyph_width(&font, '0'));
+        let pos = Pos2::new(8.0 + char_w * 7.5, 12.5); // the hundreds digit
+        let _ = frequency_frame(
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        let action = frequency_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert!(matches!(action, FreqAction::Step(-567)));
     }
 }
