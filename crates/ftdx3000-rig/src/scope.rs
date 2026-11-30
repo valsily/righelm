@@ -831,7 +831,9 @@ fn usb_error(e: rtlsdr_nusb::Error) -> String {
 }
 
 fn is_blog_v4(d: &rtlsdr_nusb::DeviceDescriptor) -> bool {
-    d.manufacturer.as_deref() == Some("RTLSDRBlog") && d.product.as_deref() == Some("Blog V4")
+    // Windows enumeration can omit the manufacturer; rtlsdr-nusb resolves it when opening.
+    d.product.as_deref() == Some("Blog V4")
+        && d.manufacturer.as_deref().is_none_or(|m| m == "RTLSDRBlog")
 }
 
 fn describe_dongle(d: &rtlsdr_nusb::DeviceDescriptor) -> String {
@@ -1467,6 +1469,29 @@ impl Mapping {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifies_blog_v4_when_enumeration_omits_manufacturer() {
+        let descriptor = rtlsdr_nusb::DeviceDescriptor {
+            index: 0,
+            vid: 0x0bda,
+            pid: 0x2838,
+            serial: Some("00000001".into()),
+            manufacturer: None,
+            product: Some("Blog V4".into()),
+        };
+        assert!(is_blog_v4(&descriptor));
+        assert_eq!(
+            describe_dongle(&descriptor),
+            "RTL-SDR Blog V4 (serial 00000001)"
+        );
+
+        let other_manufacturer = rtlsdr_nusb::DeviceDescriptor {
+            manufacturer: Some("Other".into()),
+            ..descriptor
+        };
+        assert!(!is_blog_v4(&other_manufacturer));
+    }
 
     fn tone(rate: f64, hz: f64, db: f32, n: usize) -> Vec<Complex32> {
         let a = 10f32.powf(db / 20.0);
