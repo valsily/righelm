@@ -1,6 +1,7 @@
-//! Band scope: the wide spectrum and waterfall from an RTL-SDR dongle on the
-//! radio's IF OUT or RX OUT jack (here, or on the remote radio's computer).
-//! It appears by itself when a dongle is found and keeps the VFO in view.
+//! Band scope: the wide spectrum and waterfall from an RTL-SDR, HackRF, or
+//! SDRplay RSP Duo on the radio's IF OUT or RX OUT jack (here, or on the remote
+//! radio's computer). It appears by itself when a receiver is found and keeps
+//! the VFO in view.
 //!
 //! Clicking a signal tunes straight to it: the scope takes a close look at
 //! full resolution, finds the signal, and tunes the way the mode needs (CW
@@ -538,19 +539,19 @@ fn window_contents(app: &mut crate::App, ui: &mut Ui) {
 
 /// The band scope, filling the height it's given (on the Operate page, or
 /// in its own window).
-/// The first time a dongle turns up, ask which jack it's on: RigHelm can't
+/// The first time a receiver turns up, ask which jack it's on: RigHelm can't
 /// tell, and with the wrong one the picture shows the wrong frequencies.
 fn feed_question(app: &mut crate::App, ui: &mut Ui) {
     use ftdx3000_rig::scope::Feed;
     let mut chosen = None;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("An RTL-SDR dongle is plugged in. Which of the radio's jacks is it connected to?").strong().color(ink(AMBER)));
+        ui.label(RichText::new("A band-scope receiver is plugged in. Which of the radio's jacks is it connected to?").strong().color(ink(AMBER)));
         ui.horizontal_wrapped(|ui| {
             if ui.button("IF OUT (9 MHz)").on_hover_text("The radio's first IF. The picture follows the VFO.").clicked() {
                 chosen = Some(Feed::IfOut);
             }
-            if ui.button("RX OUT (antenna)").on_hover_text("The receive antenna signal. The dongle tunes itself to the band.").clicked() {
+            if ui.button("RX OUT (antenna)").on_hover_text("The receive antenna signal. The receiver tunes itself to the band.").clicked() {
                 chosen = Some(Feed::RxOut);
             }
         });
@@ -593,7 +594,24 @@ pub fn show(app: &mut crate::App, ui: &mut Ui, rig: &Rig, s: &RadioState) {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
     }
-    if !app.services.config.scope.feed_confirmed && app.services.config.engine.remote.is_none() && status.present {
+    let selected_serial = status
+        .dongles
+        .iter()
+        .find(|(serial, _)| *serial == app.services.config.scope.serial)
+        .or(status.dongles.first())
+        .map(|(serial, _)| serial.as_str());
+    if selected_serial.is_some_and(|serial| serial.starts_with("sdrplay:")) {
+        use ftdx3000_rig::scope::Feed;
+        let cfg = &mut app.services.config.scope;
+        if cfg.feed != Feed::RxOut || !cfg.feed_confirmed {
+            (cfg.feed, cfg.feed_confirmed) = (Feed::RxOut, true);
+            app.services.apply_scope();
+            let _ = app.services.config.save();
+        }
+    } else if !app.services.config.scope.feed_confirmed
+        && app.services.config.engine.remote.is_none()
+        && status.present
+    {
         feed_question(app, ui);
     }
     let tap = app.services.scope_tap.clone();
@@ -687,7 +705,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui, rig: &Rig, s: &RadioState) {
             let r = ui.add(egui::Slider::new(&mut prefs.scope_range_db, 20..=120).text("contrast").show_value(false));
             prefs.scope_range_db = (prefs.scope_range_db + widgets::scroll_steps(ui, &r, 12.0) as i32).clamp(20, 120);
             let stale = bs.last_row.is_none_or(|t| t.elapsed().as_secs_f32() > 1.5);
-            let text = if stale && !bs.transmitting { format!("{} — waiting for the dongle…", status.text) } else { status.text.clone() };
+            let text = if stale && !bs.transmitting { format!("{} — waiting for the receiver…", status.text) } else { status.text.clone() };
             // The status where there's room for it (it's on the title too).
             if widgets::row_room(ui) >= 120.0 {
                 ui.add(egui::Label::new(RichText::new(&text).weak()).truncate()).on_hover_text(text);

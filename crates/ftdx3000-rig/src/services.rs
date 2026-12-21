@@ -38,7 +38,7 @@ pub struct Config {
     pub tx_audio: TxAudioConfig,
     /// CW keying from this computer (never armed at start-up).
     pub cw: CwConfig,
-    /// Band scope from an RTL-SDR dongle on the radio's IF OUT or RX OUT.
+    /// Band scope from an RTL-SDR, HackRF, or SDRplay RSP Duo on IF OUT or RX OUT.
     pub scope: ScopeConfig,
     /// Logger Connect: DX spots from logging programs.
     pub logger: LoggerConfig,
@@ -83,9 +83,9 @@ pub struct UiPrefs {
     pub firewall_ok: bool,
     /// Hold the space bar to transmit (push-to-talk).
     pub space_ptt: bool,
-    /// Show the band scope when an RTL-SDR dongle is found.
+    /// Show the band scope when a supported receiver is found.
     pub show_scope: bool,
-    /// Band scope span in Hz; 0 = everything the dongle covers.
+    /// Band scope span in Hz; 0 = everything the receiver covers.
     pub scope_span: u32,
     /// Band scope rows per second.
     pub scope_fps: u32,

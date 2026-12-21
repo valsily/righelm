@@ -21,10 +21,10 @@ Besides the FTDX3000 it controls 31 other Yaesu, Icom, Kenwood and Elecraft radi
   with the filter passband and CW pitch overlaid. Hover shows a signal's radio frequency;
   in CW, click a trace to zero-beat it. It shares the radio's sound card with WSJT-X, and
   works from a remote computer too.
-- **Band scope.** Plug an RTL-SDR dongle into the radio's IF OUT or RX OUT jack and a
-  wide spectrum and waterfall of the band (up to 1.6 MHz) appears by itself, follows the
-  VFO, and tunes the radio with a click. Nothing else to install, and remote computers
-  see it too (see below).
+- **Band scope.** Plug an RTL-SDR, HackRF, or SDRplay RSP Duo into the radio's IF OUT or
+  RX OUT jack and a wide spectrum and waterfall of the band (up to 1.6 MHz) appears by
+  itself, follows the VFO, and tunes the radio with a click. Remote computers see it too
+  (see below); the RSP Duo requires SDRplay's Hardware API.
 - **Logger Connect.** DX spots from QLog, N1MM+ and others as markers on the band scope.
   Click one to tune to it and fill in the logger.
 - **Auto-detect.** Finds the radio's USB bridge (Yaesu's CP2105: Enhanced = CAT, Standard =
@@ -348,17 +348,19 @@ from each program.
 
 Spots only reach RigHelm while it runs, so the scope fills up over a few minutes.
 
-## Band scope (RTL-SDR dongle or HackRF)
+## Band scope (RTL-SDR, HackRF, or SDRplay RSP Duo)
 
-The FTDX3000 doesn't send its own scope over CAT. An inexpensive RTL-SDR dongle on one of
-the radio's rear jacks gives RigHelm a wide band scope instead:
+The FTDX3000 doesn't send its own scope over CAT. An RTL-SDR, HackRF, or SDRplay RSP Duo
+connected to one of the radio's rear receive outputs gives RigHelm a wide band scope:
 
-1. Connect the dongle's antenna input to the radio's **IF OUT** jack (RCA). If your radio
-   has no IF OUT, use **RX OUT**. Never connect it to an antenna jack or anything that
-   carries transmit power: 100 W destroys the dongle.
-2. Plug the dongle into the computer's USB. That's all. RigHelm finds it, also when it is
-   plugged in later, and a **BAND SCOPE** panel appears on the Operate page.
-3. In *Settings → Band scope*, say which jack it is on (IF OUT is the default).
+1. Connect the receiver input to the radio's **IF OUT** jack (RCA), or to **RX OUT** if
+   using the receive antenna signal. Never connect a receiver to an antenna jack or
+   anything that carries transmit power.
+2. Plug the receiver into the computer's USB. RigHelm finds it, also when plugged in
+   later, and a **BAND SCOPE** panel appears on the Operate page.
+3. With an RTL-SDR or HackRF, use *Settings → Band scope* to select the receiver and jack
+   (IF OUT is the default). The SDRplay RSP Duo always uses RX OUT and automatically selects
+   Tuner 1's 50 Ohm port.
 
 On screen:
 
@@ -407,14 +409,14 @@ ppm, which is 15–20 Hz on 40 m), the IF frequency on IF OUT. Everything is in
 To check it, hover over a broadcast station's carrier: it should read on a 5 kHz step
 (say 7.335.000), or WWV exactly 10.000.000.
 
-Dongles:
+Receivers:
 
 - **RTL-SDR Blog V4** covers HF with its built-in upconverter.
 - **RTL-SDR Blog V3** and other R820T dongles sample HF directly (the "Q branch"
   input). A no-name TV stick without that wiring shows only noise below 28.8 MHz.
-- No driver or other program is needed: RigHelm talks to the dongle itself, on Linux and
-  macOS alike, and takes it from the Linux TV driver if that grabbed it. With two dongles,
-  pick one in Settings.
+- RTL-SDR and HackRF need no separate receiver software: RigHelm talks to them directly,
+  on Linux and macOS alike, and takes an RTL-SDR from the Linux TV driver if that grabbed it.
+  With multiple receivers, pick one in Settings.
 - **Linux permissions:** desktop distributions with systemd let the logged-in user open
   SDR dongles. If Settings says the dongle can't be opened, add a udev rule:
 
@@ -427,6 +429,9 @@ Dongles:
   in). It has no gain control of its own: set its RF and baseband gain in *Settings → Band
   scope*. RigHelm only ever receives with it and keeps its antenna power off. On Linux, the
   `hackrf` package installs the udev rule it needs.
+- **SDRplay RSP Duo** works on RX OUT, with Tuner 1's 50 Ohm port selected automatically.
+  Install SDRplay's [Hardware API](https://www.sdrplay.com/hardware-api/) for your operating
+  system; RigHelm loads its API at runtime. This integration is receive-only.
 
 **Remote:** a computer controlling the radio over the LAN shows the radio computer's band
 scope, with no dongle of its own. It asks for just the view it shows, so the stream is

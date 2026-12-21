@@ -168,7 +168,7 @@ fn mic_controls(app: &mut App, ui: &mut Ui, remote: bool) {
     }
 }
 
-/// The band scope (RTL-SDR or HackRF): which jack it is on, its gain, and
+/// The band scope (RTL-SDR, HackRF, or SDRplay RSP Duo): which jack it is on, its gain, and
 /// calibration.
 fn scope_panel(app: &mut App, ui: &mut Ui) {
     use ftdx3000_rig::scope::{DEFAULT_IF_HZ, Feed};
@@ -177,18 +177,18 @@ fn scope_panel(app: &mut App, ui: &mut Ui) {
     let before = app.services.config.scope.clone();
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("Band scope (RTL-SDR or HackRF)").strong().size(16.0).color(ink(AMBER)));
+        ui.label(RichText::new("Band scope (RTL-SDR, HackRF, or SDRplay RSP Duo)").strong().size(16.0).color(ink(AMBER)));
         let color = if status.running { GREEN } else if status.present { AMBER } else { DIM };
         ui.label(RichText::new(if status.text.is_empty() { "starting…" } else { &status.text }).color(ink(color)));
         if remote {
-            ui.label(RichText::new("The band scope comes from the dongle on the radio's computer; it is set up there.").color(DIM));
+            ui.label(RichText::new("The band scope comes from the receiver on the radio's computer; it is set up there.").color(DIM));
             return;
         }
         let cfg = &mut app.services.config.scope;
-        ui.checkbox(&mut cfg.enabled, "Use an RTL-SDR dongle or HackRF when one is plugged in");
+        ui.checkbox(&mut cfg.enabled, "Use an RTL-SDR dongle, HackRF, or SDRplay RSP Duo when plugged in");
         if status.dongles.len() > 1 {
             ui.horizontal(|ui| {
-                ui.label("Dongle");
+                ui.label("Receiver");
                 let shown = status.dongles.iter().find(|(serial, _)| *serial == cfg.serial).map_or("first one found", |(_, d)| d.as_str()).to_string();
                 egui::ComboBox::from_id_salt("scope-dongle").selected_text(shown).show_ui(ui, |ui| {
                     ui.selectable_value(&mut cfg.serial, String::new(), "first one found");
@@ -198,15 +198,22 @@ fn scope_panel(app: &mut App, ui: &mut Ui) {
                 });
             });
         }
-        ui.horizontal(|ui| {
-            ui.label("Connected to the radio's");
-            ui.selectable_value(&mut cfg.feed, Feed::IfOut, "IF OUT (9 MHz)")
-                .on_hover_text("The radio's first IF. The picture follows the VFO and the radio's own front end filters it.");
-            ui.selectable_value(&mut cfg.feed, Feed::RxOut, "RX OUT (antenna)")
-                .on_hover_text("The receive antenna signal. The dongle tunes itself to show the whole band (or around the VFO).");
-        });
         // The one in use: the chosen one, or the first found.
         let in_use = status.dongles.iter().find(|(serial, _)| *serial == cfg.serial).or(status.dongles.first());
+        let sdrplay = in_use.is_some_and(|(serial, _)| serial.starts_with("sdrplay:"));
+        if sdrplay {
+            cfg.feed = Feed::RxOut;
+            cfg.feed_confirmed = true;
+            ui.label("Connected to RX OUT; SDRplay input is fixed to Tuner 1, 50 Ohm port.");
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Connected to the radio's");
+                ui.selectable_value(&mut cfg.feed, Feed::IfOut, "IF OUT (9 MHz)")
+                    .on_hover_text("The radio's first IF. The picture follows the VFO and the radio's own front end filters it.");
+                ui.selectable_value(&mut cfg.feed, Feed::RxOut, "RX OUT (antenna)")
+                    .on_hover_text("The receive antenna signal. The receiver tunes itself to show the whole band (or around the VFO).");
+            });
+        }
         if in_use.is_some_and(|(serial, _)| serial.starts_with("hackrf:")) {
             ui.horizontal(|ui| {
                 ui.label("HackRF gain: RF");
@@ -246,7 +253,7 @@ fn scope_panel(app: &mut App, ui: &mut Ui) {
             let now = if cfg.feed == Feed::IfOut {
                 format!("IF frequency {} Hz", cfg.if_hz)
             } else {
-                format!("dongle correction {:+.2} ppm", cfg.ppm as f64 + cfg.ppm_fine)
+                format!("receiver correction {:+.2} ppm", cfg.ppm as f64 + cfg.ppm_fine)
             };
             let state = if cfg.calibrated { "calibrated" } else { "not calibrated yet" };
             ui.label(format!("{now} · {state}"));
@@ -254,7 +261,7 @@ fn scope_panel(app: &mut App, ui: &mut Ui) {
             crate::demo::mark("calibrate", calibrate.rect);
             if calibrate
                 .on_hover_text("Measures shortwave broadcast stations and time signals (WWV, CHU) in view, whose frequencies are exact, and corrects the scope to match. Takes a few seconds.")
-                .on_disabled_hover_text("Plug in the RTL-SDR dongle or HackRF first.")
+                .on_disabled_hover_text("Plug in an RTL-SDR dongle, HackRF, or SDRplay RSP Duo first.")
                 .clicked()
             {
                 app.services.scope_tap.request_calibration();
@@ -267,7 +274,7 @@ fn scope_panel(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(format!("Last calibration: {msg}")).color(DIM));
         }
         ui.horizontal(|ui| {
-            ui.label("Dongle correction by hand");
+            ui.label("Receiver correction by hand");
             let r = ui.add(egui::DragValue::new(&mut cfg.ppm).range(-200..=200).suffix(" ppm"));
             if r.changed() {
                 // Taken over by hand: no fine part, no automatic correction.
@@ -366,7 +373,7 @@ fn display(app: &mut App, ui: &mut Ui) {
             ui.label("Audio waterfall height under the band scope");
             ui.add(egui::Slider::new(&mut prefs.wf_height, 80..=600).suffix(" px"));
         });
-        ui.checkbox(&mut prefs.show_scope, "Show the band scope on the Operate page (when an RTL-SDR dongle is found)");
+        ui.checkbox(&mut prefs.show_scope, "Show the band scope on the Operate page (when a receiver is found)");
         ui.checkbox(&mut prefs.scope_window, "Band scope in a window of its own (to make it big, or put it on another monitor)");
         ui.checkbox(&mut prefs.scope_band_plan, "Band scope: show the US band plan (CW/data and phone) and FT8/FT4 calling frequencies");
         ui.checkbox(&mut prefs.scope_band_span, "Band scope: add a Band span that shows the whole band")

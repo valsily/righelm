@@ -1,9 +1,9 @@
-//! Band scope: a wide spectrum of the band from an RTL-SDR dongle or a
-//! HackRF plugged into this computer and connected to the radio's IF OUT or
-//! RX OUT jack.
+//! Band scope: a wide spectrum of the band from an RTL-SDR dongle, HackRF, or
+//! SDRplay RSP Duo plugged into this computer and connected to the radio's
+//! IF OUT or RX OUT jack.
 //!
-//! * No other software: the USB drivers are pure Rust (`rtlsdr-nusb`, and
-//!   [`crate::hackrf`]), the same on Linux and macOS.
+//! * RTL-SDR and HackRF use pure Rust USB drivers. The SDRplay RSP Duo uses
+//!   SDRplay's installed API service.
 //! * The dongle is found by itself, also when it's plugged in later, and is
 //!   only opened while somebody is watching.
 //! * IF OUT carries the radio's 9 MHz first IF, so the dongle stays put and
@@ -64,7 +64,7 @@ impl Feed {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScopeConfig {
-    /// Use an RTL-SDR dongle or HackRF when one is plugged in.
+    /// Use a supported spectrum receiver when one is plugged in.
     pub enabled: bool,
     pub feed: Feed,
     /// IF OUT: the IF frequency that corresponds to the receive dial.
@@ -73,7 +73,7 @@ pub struct ScopeConfig {
     pub if_inverted: bool,
     /// Correction for the dongle's crystal, in parts per million.
     pub ppm: i32,
-    /// Serial number of the dongle to use (a HackRF's as `hackrf:<serial>`);
+    /// Serial number of the receiver to use (prefixed for HackRF/SDRplay);
     /// empty = the first one found.
     pub serial: String,
     /// RX OUT: the part of the crystal correction finer than whole ppm,
@@ -1071,20 +1071,107 @@ impl Source for HackRfSource {
     }
 }
 
+#[derive(Clone)]
+struct SdrPlayInfo {
+    serial: String,
+    name: String,
+}
+
+struct SdrPlaySource {
+    handle: sdroxide_sdrplay::SdrPlayHandle,
+    raw: Vec<f32>,
+    name: String,
+}
+
+fn sdrplay_config(info: &SdrPlayInfo, ppm: i32) -> sdroxide_types::SdrPlayConfig {
+    sdroxide_types::SdrPlayConfig {
+        serial: info.serial.clone(),
+        sample_rate_hz: SAMPLE_RATE as f64,
+        ppm: ppm.clamp(-200, 200) as f64,
+        antenna: "50 Ohm port".into(),
+        duo_tuner: sdroxide_types::SdrPlayDuoTuner::Tuner1,
+        ..sdroxide_types::SdrPlayConfig::default()
+    }
+}
+
+impl SdrPlaySource {
+    fn open(info: &SdrPlayInfo, hz: u64, ppm: i32) -> Result<SdrPlaySource, String> {
+        let config = sdrplay_config(info, ppm);
+        let handle = sdroxide_sdrplay::spawn(&config, hz as f64).map_err(|e| e.to_string())?;
+        handle.set_antenna("50 Ohm port");
+        Ok(SdrPlaySource {
+            handle,
+            raw: Vec::new(),
+            name: format!("{} (Tuner 1, 50 Ohm port)", info.name),
+        })
+    }
+}
+
+impl Source for SdrPlaySource {
+    fn describe(&self) -> String {
+        self.name.clone()
+    }
+
+    fn read(&mut self, buf: &mut [Complex32]) -> Result<usize, String> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        self.raw.resize(buf.len() * 2, 0.0);
+        loop {
+            if self.handle.removed() {
+                return Err("the SDRplay receiver was unplugged".into());
+            }
+            if !self.handle.is_alive() {
+                return Err("the SDRplay API session stopped".into());
+            }
+            let n = self.handle.read(&mut self.raw).min(self.raw.len());
+            let samples = n / 2;
+            if samples > 0 {
+                for (out, iq) in buf.iter_mut().zip(self.raw[..samples * 2].chunks_exact(2)) {
+                    *out = Complex32::new(iq[0], iq[1]);
+                }
+                return Ok(samples);
+            }
+            if Instant::now() >= deadline {
+                return Err("the SDRplay receiver stopped sending samples".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn tune(&mut self, hz: u64) -> Result<(), String> {
+        self.handle.set_center_hz(hz as f64);
+        self.handle.discard_rx();
+        Ok(())
+    }
+
+    fn set_ppm(&mut self, ppm: i32) -> Result<(), String> {
+        self.handle.set_ppm(ppm.clamp(-200, 200) as f64);
+        Ok(())
+    }
+}
+
 /// A receiver the scope can use.
 #[derive(Clone)]
 enum Found {
     Rtl(rtlsdr_nusb::DeviceDescriptor),
     HackRf(hackrf::Info),
+    SdrPlay(SdrPlayInfo),
 }
 
 impl Found {
-    /// What [`ScopeConfig::serial`] holds to pick this one. An RTL-SDR's is
-    /// its bare serial, as before HackRFs were supported.
+    fn fixed_feed(&self) -> Option<Feed> {
+        match self {
+            Found::SdrPlay(_) => Some(Feed::RxOut),
+            Found::Rtl(_) | Found::HackRf(_) => None,
+        }
+    }
+
+    /// What [`ScopeConfig::serial`] holds to pick this one. RTL-SDR's serial
+    /// remains bare for compatibility with existing configurations.
     fn key(&self) -> String {
         match self {
             Found::Rtl(d) => d.serial.clone().unwrap_or_default(),
             Found::HackRf(h) => format!("hackrf:{}", h.serial),
+            Found::SdrPlay(d) => format!("sdrplay:{}", d.serial),
         }
     }
 
@@ -1092,6 +1179,7 @@ impl Found {
         match self {
             Found::Rtl(d) => describe_dongle(d),
             Found::HackRf(h) => h.describe(),
+            Found::SdrPlay(d) => d.name.clone(),
         }
     }
 
@@ -1099,14 +1187,31 @@ impl Found {
         Ok(match self {
             Found::Rtl(d) => Box::new(Dongle::open(d, hz, cfg.ppm)?),
             Found::HackRf(h) => Box::new(HackRfSource::open(h, hz, cfg)?),
+            Found::SdrPlay(d) => Box::new(SdrPlaySource::open(d, hz, cfg.ppm)?),
         })
     }
 }
 
-/// Plugged-in dongles and HackRFs.
-fn list_dongles() -> Vec<Found> {
+/// Plugged-in receivers and any SDRplay API discovery error.
+fn list_dongles() -> (Vec<Found>, Option<String>) {
     let rtl = rtlsdr_nusb::Device::list().wait().unwrap_or_default().into_iter().map(Found::Rtl);
-    rtl.chain(hackrf::list().into_iter().map(Found::HackRf)).collect()
+    let mut found: Vec<Found> = rtl.chain(hackrf::list().into_iter().map(Found::HackRf)).collect();
+    let sdrplay_error = match sdroxide_sdrplay::try_list() {
+        Ok(devices) => {
+            found.extend(
+                devices
+                    .into_iter()
+                    .filter(|device| device.model() == sdroxide_types::SdrPlayModel::RspDuo)
+                    .map(|device| {
+                        let name = device.label();
+                        Found::SdrPlay(SdrPlayInfo { serial: device.serial, name })
+                    }),
+            );
+            None
+        }
+        Err(e) => Some(e.to_string()),
+    };
+    (found, sdrplay_error)
 }
 
 // --------------------------------------------------------------- the scope
@@ -1154,18 +1259,23 @@ fn sleep_unless(stop: &AtomicBool, d: Duration) {
 
 fn run(rig: &Rig, tap: &ScopeTap, config: &Mutex<ScopeConfig>, stop: &AtomicBool) {
     while !stop.load(Ordering::Relaxed) {
-        let cfg = config.lock().clone();
+        let mut cfg = config.lock().clone();
         if !cfg.enabled {
             tap.set_status(ScopeStatus { text: "band scope is turned off".into(), ..Default::default() });
             sleep_unless(stop, Duration::from_millis(500));
             continue;
         }
         let sim = simulated();
-        let found = if sim { Vec::new() } else { list_dongles() };
+        let (found, sdrplay_error) = if sim { (Vec::new(), None) } else { list_dongles() };
         let dongles: Vec<(String, String)> = found.iter().map(|d| (d.key(), d.describe())).collect();
         let pick = found.iter().find(|d| !cfg.serial.is_empty() && d.key() == cfg.serial).or(found.first()).cloned();
+        let fixed_feed = pick.as_ref().and_then(Found::fixed_feed);
+        if let Some(feed) = fixed_feed {
+            cfg.feed = feed;
+        }
         if pick.is_none() && !sim {
-            tap.set_status(ScopeStatus { text: "no RTL-SDR dongle or HackRF plugged in".into(), ..Default::default() });
+            let text = sdrplay_error.unwrap_or_else(|| "no RTL-SDR dongle, HackRF, or SDRplay RSP Duo plugged in".into());
+            tap.set_status(ScopeStatus { text, ..Default::default() });
             sleep_unless(stop, Duration::from_secs(2));
             continue;
         }
@@ -1186,7 +1296,7 @@ fn run(rig: &Rig, tap: &ScopeTap, config: &Mutex<ScopeConfig>, stop: &AtomicBool
             Ok(source) => {
                 let name = source.describe();
                 rig.note(format!("band scope: {name} on {}", cfg.feed.label()));
-                if let Err(e) = stream(rig, tap, config, stop, source, center, &present) {
+                if let Err(e) = stream(rig, tap, config, stop, source, center, &present, fixed_feed) {
                     rig.note(format!("band scope: {e}"));
                     tap.set_status(ScopeStatus { text: format!("{name}: {e}"), ..present });
                     sleep_unless(stop, Duration::from_secs(2));
@@ -1214,6 +1324,7 @@ fn stream(
     mut source: Box<dyn Source>,
     mut center: u64,
     present: &ScopeStatus,
+    fixed_feed: Option<Feed>,
 ) -> Result<(), String> {
     let opened = config.lock().clone();
     let name = source.describe();
@@ -1239,7 +1350,10 @@ fn stream(
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let cfg = config.lock().clone();
+        let mut cfg = config.lock().clone();
+        if let Some(feed) = fixed_feed {
+            cfg.feed = feed;
+        }
         if !cfg.enabled || cfg.serial != opened.serial {
             return Ok(());
         }
@@ -1469,6 +1583,18 @@ impl Mapping {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sdrplay_duo_is_fixed_to_rx_out_tuner_one_and_50_ohm() {
+        let info = SdrPlayInfo { serial: "rsp-duo".into(), name: "SDRplay RSPduo".into() };
+        let config = sdrplay_config(&info, 250);
+        assert_eq!(config.serial, "rsp-duo");
+        assert_eq!(config.sample_rate_hz, SAMPLE_RATE as f64);
+        assert_eq!(config.ppm, 200.0);
+        assert_eq!(config.antenna, "50 Ohm port");
+        assert_eq!(config.duo_tuner, sdroxide_types::SdrPlayDuoTuner::Tuner1);
+        assert_eq!(Found::SdrPlay(info).fixed_feed(), Some(Feed::RxOut));
+    }
 
     #[test]
     fn identifies_blog_v4_when_enumeration_omits_manufacturer() {
